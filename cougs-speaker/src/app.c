@@ -20,6 +20,7 @@
 #include "audio_player.h"
 #include "audio_visualizer.h"
 #include "speech.h"
+#include "cpu_monitor.h"
 
 static const char *TAG = "APP";
 
@@ -89,6 +90,9 @@ void app(void)
     audio_visualizer_init();  // Initialize visualizer BEFORE audio player
     audio_player_init();
     speech_recognition_init();
+
+    // Initialize CPU monitor (10 second interval)
+    cpu_monitor_init(10000);
 
     ESP_LOGI(TAG, "System initialized - LED controller running");
 
