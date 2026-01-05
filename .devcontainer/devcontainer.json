@@ -1,0 +1,33 @@
+{
+	"name": "ESP-IDF QEMU",
+	"image": "my-stable-idf:v5.5-backup3",
+
+	"remoteUser": "ubuntu",
+	"customizations": {
+		"vscode": {
+			"settings": {
+				"terminal.integrated.defaultProfile.linux": "bash",
+				"idf.espIdfPath": "/opt/esp/idf",
+				"idf.toolsPath": "/opt/esp",
+				"idf.gitPath": "/usr/bin/git"
+			},
+			"extensions": [
+				"espressif.esp-idf-extension",
+				"espressif.esp-idf-web",
+				"ms-vscode-remote.vscode-remote-extensionpack",
+				"ms-vscode.cpptools",
+				"ms-vscode.cpptools-extension-pack",
+				"ms-vscode.cpptools-themes",
+				"anthropic.claude-code",
+				"google.gemini-cli-vscode-ide-companion",
+				"google.geminicodeassist",
+				"github.copilot"
+			]
+		}
+	},
+	"mounts": [
+		"source=${localEnv:HOME}/.claude,target=/home/ubuntu/.claude,type=bind,consistency=cached",
+		"source=${localEnv:HOME}/.gemini,target=/home/ubuntu/.gemini,type=bind,consistency=cached"
+	],
+	"runArgs": ["--privileged"]
+}

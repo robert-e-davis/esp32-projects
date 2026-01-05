@@ -1,0 +1,7 @@
+{
+    "idf.port": "/dev/ttyACM0",
+    "idf.flashType": "UART",
+    "idf.espIdfPath": "/opt/esp/idf",
+    "idf.toolsPath": "/opt/esp",
+    "idf.pythonInstallPath": "/usr/bin/python3"
+}

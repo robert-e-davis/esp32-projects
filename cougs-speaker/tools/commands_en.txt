@@ -1,0 +1,12 @@
+1,fight fight fight,FiT FiT FiT
+2,go cooougs,Gb KoGcS
+3,tom tuttle from tacoma washington,TnM TcTcL FRcM TcKbMc WnsglTcN
+4,play music,PLd MYoZgK
+5,stop,STnP
+6,play next song,PLd NfKST Sel
+7,pause,PeZ
+8,resume",RfZcMd
+9,increase volume,gNKRmS VnLYoM
+10,decrease volume,DmKRmS VnLYoM
+11,more cowbell,MeR KtBfL
+12,play country music,PLd KcNTRm MYoZgK
