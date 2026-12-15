@@ -17,7 +17,7 @@ static const char *TAG = "VISUALIZER";
 
 // FFT Configuration
 #define FFT_SIZE        512
-#define SAMPLE_RATE     16000
+#define SAMPLE_RATE     48000  // Must match audio system sample rate
 #define NUM_BANDS       LED_STRIP_LED_COUNT  // 7 bands for 7 LEDs
 #define AUDIO_QUEUE_LENGTH 2  // Reduced to save heap memory (~2KB instead of 4KB)
 #define SAMPLE_SKIP_RATE 2  // Only process every 2nd audio chunk (was 4)

@@ -13,8 +13,16 @@
 #include "esp_wn_iface.h"
 #include "esp_wn_models.h"
 #include "model_path.h"
+#include "speech_decimator.h"
+#include <stdlib.h>
+#include <string.h>
 
 static const char *TAG = "SPEECH";
+
+// Downsampling configuration: 48kHz → 16kHz
+#define MIC_SAMPLE_RATE 48000
+#define SR_SAMPLE_RATE  16000
+#define DECIMATION_RATIO (MIC_SAMPLE_RATE / SR_SAMPLE_RATE)
 
 // Speech command database
 static const sr_cmd_t sr_commands[] = {
@@ -41,7 +49,28 @@ static esp_mn_iface_t *g_multinet = NULL;
 // WakeNet state
 static model_iface_data_t *g_wakenet_model_data = NULL;
 static const esp_wn_iface_t *g_wakenet = NULL;
-static volatile bool g_wake_word_detected = false;
+static bool g_wake_word_detected;
+static int g_audio_chunksize;
+static int16_t *g_audio_buffer;
+static int32_t *g_i2s_buffer;
+static bool g_speech_started;
+
+static void speech_cleanup(void)
+{
+    free(g_audio_buffer);
+    free(g_i2s_buffer);
+    g_audio_buffer = NULL;
+    g_i2s_buffer = NULL;
+    if (g_multinet && g_model_data) {
+        esp_mn_commands_free();
+        g_multinet->destroy(g_model_data);
+        g_model_data = NULL;
+    }
+    if (g_wakenet && g_wakenet_model_data) {
+        g_wakenet->destroy(g_wakenet_model_data);
+        g_wakenet_model_data = NULL;
+    }
+}
 
 // Forward declarations
 static void play_wsu_fight_song(void);
@@ -79,80 +108,41 @@ static void sr_handler_task(void *pvParam)
     model_iface_data_t *wakenet_model_data = g_wakenet_model_data;
     const esp_wn_iface_t *wakenet = g_wakenet;
 
-    if (model_data == NULL) {
-        ESP_LOGE(TAG, "Model data is NULL!");
-        vTaskDelete(NULL);
-        return;
-    }
-
-    if (multinet == NULL) {
-        ESP_LOGE(TAG, "MultiNet interface is NULL!");
-        vTaskDelete(NULL);
-        return;
-    }
-
-    if (wakenet_model_data == NULL) {
-        ESP_LOGE(TAG, "WakeNet model data is NULL!");
-        vTaskDelete(NULL);
-        return;
-    }
-
-    if (wakenet == NULL) {
-        ESP_LOGE(TAG, "WakeNet interface is NULL!");
-        vTaskDelete(NULL);
-        return;
-    }
-
-    int audio_chunksize = wakenet->get_samp_chunksize(wakenet_model_data);
-    ESP_LOGI(TAG, "Audio chunksize: %d samples", audio_chunksize);
-
-    // Allocate buffer for 16-bit mono audio
-    int16_t *buffer = malloc(audio_chunksize * sizeof(int16_t));
-    if (buffer == NULL) {
-        ESP_LOGE(TAG, "Failed to allocate audio buffer");
-        vTaskDelete(NULL);
-        return;
-    }
-
-    // I2S provides 32-bit stereo data, we need to convert to 16-bit mono
-    int32_t *i2s_buffer = malloc(audio_chunksize * 2 * sizeof(int32_t));
-    if (i2s_buffer == NULL) {
-        ESP_LOGE(TAG, "Failed to allocate I2S buffer");
-        free(buffer);
-        vTaskDelete(NULL);
-        return;
-    }
-
+    const int audio_chunksize = g_audio_chunksize;
+    int16_t *buffer = g_audio_buffer;
+    int32_t *i2s_buffer = g_i2s_buffer;
     i2s_chan_handle_t rx_handle = get_i2s_rx_handle();
-    if (rx_handle == NULL) {
-        ESP_LOGE(TAG, "Failed to get I2S RX handle");
-        free(buffer);
-        free(i2s_buffer);
-        vTaskDelete(NULL);
-        return;
-    }
-
-    ESP_LOGI(TAG, "Speech recognition task started with wake word detection");
+    speech_decimator_t decimator = {0};
+    size_t pending_bytes = 0;
+    size_t out_idx = 0;
+    ESP_LOGI(TAG, "Speech stream: 48kHz stereo -> 16kHz mono, chunk=%d", audio_chunksize);
 
     while (true) {
-        // Read audio from I2S (32-bit stereo at 16kHz)
+        // Request only frames needed to complete this recognition chunk. Partial
+        // reads (including a trailing partial stereo frame) carry into the next read.
+        size_t frames_needed = (audio_chunksize - out_idx) * DECIMATION_RATIO - decimator.frames;
+        size_t bytes_to_read = frames_needed * 2 * sizeof(int32_t) - pending_bytes;
         size_t bytes_read = 0;
-        size_t bytes_to_read = audio_chunksize * 2 * sizeof(int32_t);
-        esp_err_t ret = i2s_channel_read(rx_handle, i2s_buffer, bytes_to_read, &bytes_read, portMAX_DELAY);
-
-        if (ret != ESP_OK) {
-            ESP_LOGE(TAG, "I2S read failed: %d", ret);
+        esp_err_t ret = i2s_channel_read(rx_handle, (uint8_t *)i2s_buffer + pending_bytes,
+                                       bytes_to_read, &bytes_read, pdMS_TO_TICKS(1000));
+        size_t total_bytes = pending_bytes + bytes_read;
+        size_t frame_count = total_bytes / (2 * sizeof(int32_t));
+        for (size_t i = 0; i < frame_count; ++i) {
+            int16_t sample;
+            if (speech_decimator_push(&decimator, i2s_buffer[i * 2], i2s_buffer[i * 2 + 1], &sample)) {
+                buffer[out_idx++] = sample;
+            }
+        }
+        pending_bytes = total_bytes % (2 * sizeof(int32_t));
+        memmove(i2s_buffer, (uint8_t *)i2s_buffer + frame_count * 2 * sizeof(int32_t), pending_bytes);
+        if (ret != ESP_OK && ret != ESP_ERR_TIMEOUT) {
+            ESP_LOGE(TAG, "I2S read failed: %s", esp_err_to_name(ret));
             vTaskDelay(pdMS_TO_TICKS(10));
+        }
+        if (out_idx != audio_chunksize) {
             continue;
         }
-
-        // Convert from 32-bit stereo to 16-bit mono (average left/right channels)
-        for (int i = 0; i < audio_chunksize; i++) {
-            int32_t left = i2s_buffer[i * 2];
-            int32_t right = i2s_buffer[i * 2 + 1];
-            int32_t avg = (left + right) / 2;
-            buffer[i] = (int16_t)(avg >> 16);
-        }
+        out_idx = 0;
 
         // Two-stage detection: WakeNet first, then MultiNet
         if (!g_wake_word_detected) {
@@ -161,7 +151,7 @@ static void sr_handler_task(void *pvParam)
 
             if (wn_state == WAKENET_DETECTED) {
                 g_wake_word_detected = true;
-                ESP_LOGI(TAG, "Wake word 'Attention' detected! Listening for commands...");
+                ESP_LOGI(TAG, "Wake word detected! Listening for commands...");
                 led_controller_set_mode(LED_MODE_WAKE_ACTIVE);
             }
         } else {
@@ -256,17 +246,25 @@ static void sr_handler_task(void *pvParam)
 // Public API: Initialize speech recognition system
 esp_err_t speech_recognition_init(void)
 {
+    if (g_speech_started) {
+        return ESP_ERR_INVALID_STATE;
+    }
     ESP_LOGI(TAG, "Initializing speech recognition...");
+    esp_err_t status = ESP_FAIL;
+    speech_cleanup();
 
-    // Initialize and get available models from SD card
-    esp_srmodel_init("/sdcard/model");
+    // Initialize and get available models from SD card.
+    if (get_static_srmodels() == NULL && esp_srmodel_init("/sdcard/model") == NULL) {
+        ESP_LOGE(TAG, "Failed to load speech models from SD card");
+        goto fail;
+    }
 
     // Initialize WakeNet first
     ESP_LOGI(TAG, "Initializing WakeNet...");
     char *wakenet_model_name = esp_srmodel_filter(get_static_srmodels(), ESP_WN_PREFIX, NULL);
     if (wakenet_model_name == NULL) {
         ESP_LOGE(TAG, "Failed to find WakeNet model");
-        return ESP_FAIL;
+        goto fail;
     }
 
     ESP_LOGI(TAG, "Using WakeNet model: %s", wakenet_model_name);
@@ -274,14 +272,14 @@ esp_err_t speech_recognition_init(void)
     g_wakenet = esp_wn_handle_from_name(wakenet_model_name);
     if (g_wakenet == NULL) {
         ESP_LOGE(TAG, "Failed to create WakeNet handle");
-        return ESP_FAIL;
+        goto fail;
     }
 
     // Create WakeNet model with DET_MODE_90 (normal sensitivity)
     g_wakenet_model_data = g_wakenet->create(wakenet_model_name, DET_MODE_90);
     if (g_wakenet_model_data == NULL) {
         ESP_LOGE(TAG, "Failed to create WakeNet model data");
-        return ESP_FAIL;
+        goto fail;
     }
 
     // Display wake word information
@@ -296,7 +294,7 @@ esp_err_t speech_recognition_init(void)
     char *model_name = esp_srmodel_filter(get_static_srmodels(), ESP_MN_PREFIX, ESP_MN_ENGLISH);
     if (model_name == NULL) {
         ESP_LOGE(TAG, "Failed to find English multinet model");
-        return ESP_FAIL;
+        goto fail;
     }
 
     ESP_LOGI(TAG, "Using MultiNet model: %s", model_name);
@@ -304,28 +302,31 @@ esp_err_t speech_recognition_init(void)
     g_multinet = esp_mn_handle_from_name(model_name);
     if (g_multinet == NULL) {
         ESP_LOGE(TAG, "Failed to create multinet handle");
-        return ESP_FAIL;
+        goto fail;
     }
 
     // Create the model
     g_model_data = g_multinet->create(model_name, 6000);
     if (g_model_data == NULL) {
         ESP_LOGE(TAG, "Failed to create model data");
-        return ESP_FAIL;
+        goto fail;
     }
 
     // Initialize commands
     esp_err_t err = esp_mn_commands_alloc(g_multinet, g_model_data);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to allocate commands: %d", err);
-        return err;
+        status = err;
+        goto fail;
     }
 
     // Add commands with phonemes
     for (int i = 0; i < SR_CMD_NUM; i++) {
         err = esp_mn_commands_phoneme_add(sr_commands[i].cmd_id, sr_commands[i].text, sr_commands[i].phoneme);
         if (err != ESP_OK) {
-            ESP_LOGW(TAG, "Failed to add command %d: %s", i, sr_commands[i].text);
+            ESP_LOGE(TAG, "Failed to add command %d: %s", i, sr_commands[i].text);
+            status = err;
+            goto fail;
         } else {
             ESP_LOGI(TAG, "Added command: %s -> %s", sr_commands[i].text, sr_commands[i].phoneme);
         }
@@ -340,14 +341,35 @@ esp_err_t speech_recognition_init(void)
         }
     }
 
-    ESP_LOGI(TAG, "Speech recognition initialized with %d commands", SR_CMD_NUM);
+    if (error != NULL && error->num > 0) {
+        goto fail;
+    }
+    g_audio_chunksize = g_wakenet->get_samp_chunksize(g_wakenet_model_data);
+    if (g_audio_chunksize <= 0 ||
+        g_audio_chunksize != g_multinet->get_samp_chunksize(g_model_data) ||
+        get_i2s_rx_handle() == NULL) {
+        ESP_LOGE(TAG, "Incompatible speech chunk sizes or missing I2S input");
+        goto fail;
+    }
+    g_audio_buffer = malloc(g_audio_chunksize * sizeof(int16_t));
+    g_i2s_buffer = malloc(g_audio_chunksize * DECIMATION_RATIO * 2 * sizeof(int32_t));
+    if (g_audio_buffer == NULL || g_i2s_buffer == NULL) {
+        status = ESP_ERR_NO_MEM;
+        goto fail;
+    }
+    ESP_LOGI(TAG, "Speech recognition initialized with %d commands", (int)SR_CMD_NUM);
 
     // Start speech recognition task
     BaseType_t task_created = xTaskCreate(&sr_handler_task, "sr_handler", 8192, NULL, 5, NULL);
     if (task_created != pdPASS) {
         ESP_LOGE(TAG, "Failed to create speech recognition task");
-        return ESP_FAIL;
+        goto fail;
     }
 
+    g_speech_started = true;
     return ESP_OK;
+
+fail:
+    speech_cleanup();
+    return status;
 }

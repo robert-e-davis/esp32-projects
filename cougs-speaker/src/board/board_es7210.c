@@ -15,7 +15,7 @@ static const char *TAG = "BOARD_ES7210";
 
 #define ES7210_MIC_SELECTED (ES7210_SEL_MIC1 | ES7210_SEL_MIC2 | ES7210_SEL_MIC3 | ES7210_SEL_MIC4)
 #define RECORD_VOLUME  30
-#define SAMPLE_RATE     16000
+#define SAMPLE_RATE     48000  // Must match speaker sample rate (shared I2S bus)
 #define BITS_PER_SAMPLE I2S_DATA_BIT_WIDTH_32BIT
 
 esp_err_t board_es7210_init(void)
@@ -64,12 +64,18 @@ esp_err_t board_es7210_init(void)
         .channel = 2,
         .bits_per_sample = BITS_PER_SAMPLE,
     };
-    esp_codec_dev_open(codec_handle, &fs);
+    if (esp_codec_dev_open(codec_handle, &fs) != ESP_CODEC_DEV_OK) {
+        ESP_LOGE(TAG, "Open microphone codec failed");
+        esp_codec_dev_delete(codec_handle);
+        return ESP_FAIL;
+    }
 
 
     if (esp_codec_dev_set_in_gain(codec_handle, RECORD_VOLUME) != ESP_CODEC_DEV_OK) {
         ESP_LOGE(TAG, "set input gain failed");
-        assert(false);
+        esp_codec_dev_close(codec_handle);
+        esp_codec_dev_delete(codec_handle);
+        return ESP_FAIL;
     }
     
     // esp_codec_dev_set_in_gain(codec_handle, RECORD_VOLUME);

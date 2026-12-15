@@ -17,6 +17,7 @@ typedef enum {
 
 
 void board_io_expander_init(void);
+// Returns 0 or 1 on success, -1 on an I2C read failure.
 int board_io_expander_get_level(board_io_expander_input_pin_t pin_num);
 void board_io_expander_set_pin_level(board_io_expander_output_pin_t pin_num, uint8_t level);
 
