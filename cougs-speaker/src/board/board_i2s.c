@@ -8,7 +8,7 @@
 static const char *TAG = "BOARD_I2S";
 
 #define I2S_NUM I2S_NUM_1
-#define SAMPLE_RATE     16000
+#define SAMPLE_RATE     48000  // Professional audio standard
 #define BITS_PER_SAMPLE I2S_DATA_BIT_WIDTH_32BIT
 static i2s_chan_handle_t rx_handle = NULL;
 static i2s_chan_handle_t tx_handle = NULL;
@@ -74,4 +74,46 @@ audio_codec_i2s_cfg_t get_i2s_rx_config()
 i2s_chan_handle_t get_i2s_rx_handle(void)
 {
     return rx_handle;
+}
+
+esp_err_t board_i2s_set_sample_rate(int sample_rate)
+{
+    if (tx_handle == NULL || rx_handle == NULL) {
+        ESP_LOGE(TAG, "I2S not initialized");
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    ESP_LOGI(TAG, "Reconfiguring I2S to %d Hz", sample_rate);
+
+    // Disable channels
+    ESP_ERROR_CHECK(i2s_channel_disable(tx_handle));
+    ESP_ERROR_CHECK(i2s_channel_disable(rx_handle));
+
+    // Reconfigure with new sample rate
+    i2s_std_config_t std_cfg = {
+        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(sample_rate),
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(BITS_PER_SAMPLE, I2S_SLOT_MODE_STEREO),
+        .gpio_cfg = {
+            .mclk = GPIO_I2S_MCLK,
+            .bclk = GPIO_I2S_SCLK,
+            .ws   = GPIO_I2S_LRCK,
+            .dout = GPIO_I2S_DSDIN,
+            .din  = GPIO_I2S_ASDOUT,
+            .invert_flags = {
+                .mclk_inv = false,
+                .bclk_inv = false,
+                .ws_inv = false,
+            },
+        },
+    };
+
+    ESP_ERROR_CHECK(i2s_channel_reconfig_std_clock(tx_handle, &std_cfg.clk_cfg));
+    ESP_ERROR_CHECK(i2s_channel_reconfig_std_clock(rx_handle, &std_cfg.clk_cfg));
+
+    // Re-enable channels
+    ESP_ERROR_CHECK(i2s_channel_enable(tx_handle));
+    ESP_ERROR_CHECK(i2s_channel_enable(rx_handle));
+
+    ESP_LOGI(TAG, "I2S reconfigured successfully");
+    return ESP_OK;
 }

@@ -22,7 +22,7 @@
 
 static const char *TAG = "BOARD_SDCARD";
 
-void board_sdcard_init(void)
+esp_err_t board_sdcard_init(void)
 {
    esp_vfs_fat_mount_config_t mount_config = {
         .format_if_mount_failed = false,
@@ -44,11 +44,16 @@ void board_sdcard_init(void)
     slot_config.cd = GPIO_SDMMC_DET;
     slot_config.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
 
-    esp_vfs_fat_sdmmc_mount(mount_point, &host, &slot_config, &mount_config, &card);
+    esp_err_t ret = esp_vfs_fat_sdmmc_mount(mount_point, &host, &slot_config, &mount_config, &card);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Cannot mount SD card: %s", esp_err_to_name(ret));
+        return ret;
+    }
     sdmmc_card_print_info(stdout, card);
 
     // SD card mounting code would go here
     ESP_LOGI(TAG, "SD card mounted");
+    return ESP_OK;
 }
 
 void list_sd_files(void)

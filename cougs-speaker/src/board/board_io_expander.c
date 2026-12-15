@@ -41,11 +41,26 @@ void board_io_expander_init(void) {
 }
 
 int board_io_expander_get_level(board_io_expander_input_pin_t pin_num) {
+    static bool read_failed;
     uint32_t level_mask = 0;
-    esp_io_expander_get_level(io_expander_handle, pin_num, &level_mask);
+    esp_err_t ret = esp_io_expander_get_level(io_expander_handle, pin_num, &level_mask);
+    if (ret != ESP_OK) {
+        if (!read_failed) {
+            ESP_LOGE(TAG, "Button input read failed: %s", esp_err_to_name(ret));
+        }
+        read_failed = true;
+        return -1;
+    }
+    if (read_failed) {
+        ESP_LOGI(TAG, "Button input reads recovered");
+        read_failed = false;
+    }
     return (level_mask & pin_num) ? 1 : 0;
 }
 
 void board_io_expander_set_pin_level(board_io_expander_output_pin_t pin_num, uint8_t level) {
-    esp_io_expander_set_level(io_expander_handle, pin_num, level);
+    esp_err_t ret = esp_io_expander_set_level(io_expander_handle, pin_num, level);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Output write failed: %s", esp_err_to_name(ret));
+    }
 }

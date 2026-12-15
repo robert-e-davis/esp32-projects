@@ -14,10 +14,15 @@ static const char *TAG = "BOARD_ES8311";
 
 static esp_codec_dev_handle_t player_device_handle = NULL;
 
-#define SAMPLE_RATE     16000
+#define SAMPLE_RATE     48000  // Professional audio standard
 #define BITS_PER_SAMPLE I2S_DATA_BIT_WIDTH_32BIT
 #define GPIO_PA_CTRL    GPIO_NUM_NC
 #define VOLUME          60
+
+// Track current codec configuration
+static int current_sample_rate = 0;
+static int current_channels = 0;
+static int current_bits = 0;
 
 esp_err_t board_es8311_init(void)
 {
@@ -84,10 +89,75 @@ esp_err_t board_es8311_init(void)
         ESP_LOGE(TAG, "set output volume failed");
         return ESP_FAIL;
     }
+
+    // Track initial configuration
+    current_sample_rate = SAMPLE_RATE;
+    current_channels = 2;
+    current_bits = 32;  // BITS_PER_SAMPLE is 32-bit
+
     return ESP_OK;
 }
 
 esp_codec_dev_handle_t get_player_device_handle()
 {
     return player_device_handle;
+}
+
+esp_err_t board_es8311_set_sample_rate(int sample_rate, int channels, int bits_per_sample)
+{
+    if (player_device_handle == NULL) {
+        ESP_LOGE(TAG, "Codec device not initialized");
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    // Always use 32-bit for I2S (hardware setting)
+    int target_bits = 32;
+
+    // Check if reconfiguration is actually needed
+    if (current_sample_rate == sample_rate &&
+        current_channels == channels &&
+        current_bits == target_bits) {
+        ESP_LOGI(TAG, "Codec already configured for %d Hz, %d channels, %d bits - skipping reconfiguration",
+                 sample_rate, channels, target_bits);
+        return ESP_OK;
+    }
+
+    ESP_LOGI(TAG, "Reconfiguring codec: %d Hz -> %d Hz, %d ch -> %d ch, %d bits -> %d bits",
+             current_sample_rate, sample_rate, current_channels, channels, current_bits, target_bits);
+
+    // First, reconfigure the I2S interface to the new sample rate
+    esp_err_t ret = board_i2s_set_sample_rate(sample_rate);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to reconfigure I2S");
+        return ret;
+    }
+
+    // Close the codec device
+    ret = esp_codec_dev_close(player_device_handle);
+    if (ret != ESP_CODEC_DEV_OK) {
+        ESP_LOGE(TAG, "Failed to close codec device");
+        return ESP_FAIL;
+    }
+
+    // Reopen with new sample configuration (always 32-bit)
+    esp_codec_dev_sample_info_t sample_cfg = {
+        .bits_per_sample = I2S_DATA_BIT_WIDTH_32BIT,
+        .channel = channels,
+        .channel_mask = (channels == 2) ? 0x03 : 0x01,
+        .sample_rate = sample_rate,
+    };
+
+    ret = esp_codec_dev_open(player_device_handle, &sample_cfg);
+    if (ret != ESP_CODEC_DEV_OK) {
+        ESP_LOGE(TAG, "Failed to reopen codec device with new sample rate");
+        return ESP_FAIL;
+    }
+
+    // Update tracked configuration
+    current_sample_rate = sample_rate;
+    current_channels = channels;
+    current_bits = target_bits;
+
+    ESP_LOGI(TAG, "Codec reconfigured successfully");
+    return ESP_OK;
 }
